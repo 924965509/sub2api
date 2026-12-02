@@ -1793,6 +1793,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 			changed = true
 		}
 	}
+	if expandedBody, expandedChanged, err := expandSyntheticOpenAICompactionItems(normalized); err != nil {
+		return body, false, fmt.Errorf("expand websocket synthetic compaction items: %w", err)
+	} else if expandedChanged {
+		normalized = expandedBody
+		changed = true
+	}
 	// Keep this last: earlier compatibility passes may filter or rebuild input.
 	// Remote compaction v2 requires one trigger as the final input item.
 	if triggerBody, triggerChanged, err := NormalizeCompactionTriggerInputOrder(normalized); err != nil {

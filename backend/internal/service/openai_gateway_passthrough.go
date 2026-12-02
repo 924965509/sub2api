@@ -426,6 +426,28 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
 				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
+			if shouldFallbackToOpenAIPromptCompaction(c, body, resp.StatusCode, upstreamMsg, probeBody) {
+				effectiveModel := upstreamPassthroughModel
+				if effectiveModel == "" {
+					effectiveModel = actualModel
+				}
+				fallbackResult, fallbackErr := s.executeOpenAIPromptCompactionFallback(
+					ctx, c, account, body, reqStream, startTime,
+					reqModel, reqModel, effectiveModel, reasoningEffort,
+					proxyURL, true, resp, probeBody, upstreamMsg,
+					func(reqCtx context.Context, fallbackBody []byte) (*http.Request, error) {
+						return s.buildUpstreamRequestOpenAIPassthrough(reqCtx, c, account, fallbackBody, token)
+					},
+				)
+				if fallbackErr == nil {
+					return fallbackResult, nil
+				}
+				logger.LegacyPrintf(
+					"service.openai_gateway",
+					"[OpenAI passthrough] Prompt-based compaction fallback failed (account: %s, model: %s): %v",
+					account.Name, effectiveModel, fallbackErr,
+				)
+			}
 			return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 		}
 

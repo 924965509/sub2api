@@ -30,6 +30,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, filterErr
 	}
 	body = filteredBody
+	if expandedBody, expanded, expandErr := expandSyntheticOpenAICompactionItems(body); expandErr != nil {
+		return nil, expandErr
+	} else if expanded {
+		body = expandedBody
+	}
 	clearGrokResponsesClientToolMapping(c)
 	clearOpenAIResponsesClientToolMapping(c)
 	clearOpenAIResponsesNamespaceNames(c)
@@ -1223,6 +1228,24 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					upstreamMsg,
 					shouldDisable,
 					!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
+				)
+			}
+			if shouldFallbackToOpenAIPromptCompaction(c, body, resp.StatusCode, upstreamMsg, respBody) {
+				fallbackResult, fallbackErr := s.executeOpenAIPromptCompactionFallback(
+					ctx, c, account, body, reqStream, startTime,
+					originalModel, billingModel, upstreamModel, reasoningEffort,
+					proxyURL, false, resp, respBody, upstreamMsg,
+					func(reqCtx context.Context, fallbackBody []byte) (*http.Request, error) {
+						return s.buildUpstreamRequest(reqCtx, c, account, fallbackBody, token, true, promptCacheKey, isCodexCLI)
+					},
+				)
+				if fallbackErr == nil {
+					return fallbackResult, nil
+				}
+				logger.LegacyPrintf(
+					"service.openai_gateway",
+					"[OpenAI] Prompt-based compaction fallback failed (account: %s, model: %s): %v",
+					account.Name, upstreamModel, fallbackErr,
 				)
 			}
 			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
