@@ -637,6 +637,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
+			return
+		}
 		if decision := h.checkSelectedRiskGate(c, account); decision != nil && !decision.AllowNextStage {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()

@@ -175,6 +175,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 
+		if rejectSelectedAccountIfModerated(c, selected.Account.ID, selectionReleaseFunc(selected), webSearchSecurityAuditError) {
+			return
+		}
+
 		if decision := h.checkSelectedRiskGate(c, selected.Account); decision != nil && !decision.AllowNextStage {
 			if selected.ReleaseFunc != nil {
 				selected.ReleaseFunc()
