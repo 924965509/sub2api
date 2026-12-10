@@ -519,6 +519,11 @@ type OpenAIGatewayService struct {
 	// 剥离跨账号回带（openai_codex_turn_state.go）。
 	openaiCodexTurnStateOrigins sync.Map
 	openaiCodexTurnStateWrites  atomic.Uint64
+	// openaiUpstreamSessionRepins: 上游号池模式（OpenAI APIKey pool_mode）的会话换盐状态，
+	// 当检测到掉缓存切冷号/连续慢低输出/503 路由不可用时递增代际，使下一轮逃离降智号
+	// （openai_upstream_session_repin.go）。
+	openaiUpstreamSessionRepins      sync.Map
+	openaiUpstreamSessionRepinWrites atomic.Uint64
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService

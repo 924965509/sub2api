@@ -349,6 +349,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	if c != nil {
 		c.Set("openai_passthrough", true)
 	}
+	body = s.prepareOpenAIUpstreamSessionRepin(c, account, body)
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
@@ -423,6 +424,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 透传模式默认保持原样代理；容量错误以及 API-key 上游的瞬时
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
+			s.observeOpenAIUpstreamSessionRepinError(ctx, c, account, resp.StatusCode, probeBody)
 			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
 				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
@@ -464,6 +466,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// failover 换号后的跨账号回带（openai_codex_turn_state.go）。
 		if extractOpenAICodexTurnState(resp.Header) != "" {
 			s.noteOpenAICodexTurnStateProvenance(c, account)
+			s.noteOpenAIUpstreamSessionRepinTurnState(c, account, resp.Header)
 		}
 
 		if reqStream {
@@ -563,6 +566,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		forwardResult.ImageOutputSizes = imageOutputSizes
 		forwardResult.BillingModel = imageBillingModel
 	}
+	s.observeOpenAIUpstreamSessionRepinResult(ctx, c, account, forwardResult)
 	return forwardResult, nil
 }
 
@@ -634,6 +638,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	// 客户端回带的 x-codex-turn-state 若已知由其他账号铸造（failover 换号），
 	// 剥离后再出站（openai_codex_turn_state.go）。
 	s.guardOpenAICodexTurnStateEcho(c, account, req.Header)
+	s.applyOpenAIUpstreamSessionRepinHeaders(c, account, req.Header)
 
 	// 覆盖入站鉴权残留，并注入上游认证
 	req.Header.Del("authorization")
