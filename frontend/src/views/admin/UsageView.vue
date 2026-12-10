@@ -81,7 +81,13 @@
             <Icon :name="tab.icon" size="sm" />
             {{ tab.label }}
             <span
-              v-if="tab.key === 'repins' && repinTotal > 0"
+              v-if="tab.key === 'repins' && !repinEnabled"
+              class="ml-0.5 inline-flex items-center rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-600 dark:bg-dark-600 dark:text-gray-300"
+            >
+              已关
+            </span>
+            <span
+              v-else-if="tab.key === 'repins' && repinTotal > 0"
               class="ml-0.5 inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
             >
               {{ repinTotal }}
@@ -169,7 +175,11 @@
           />
         </div>
         <div v-if="repinsMounted" v-show="activeTab === 'repins'" class="overflow-hidden rounded-b-2xl">
-          <SessionRepinPanel ref="repinPanelRef" @update:total="repinTotal = $event" />
+          <SessionRepinPanel
+            ref="repinPanelRef"
+            @update:total="repinTotal = $event"
+            @update:enabled="repinEnabled = $event"
+          />
         </div>
       </div>
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
@@ -805,6 +815,7 @@ const loadSavedColumns = () => {
 type DetailTab = 'usage' | 'errors' | 'ranking' | 'repins'
 const activeTab = ref<DetailTab>('usage')
 const repinTotal = ref(0)
+const repinEnabled = ref(true)
 const repinsMounted = ref(false)
 const repinPanelRef = ref<InstanceType<typeof SessionRepinPanel> | null>(null)
 const detailTabs = computed(() => [
@@ -821,6 +832,9 @@ const loadRepinBadgeCount = async () => {
   try {
     const res = await adminUsageAPI.listSessionRepins({ limit: 1 })
     repinTotal.value = res?.total_events ?? 0
+    if (typeof res?.enabled === 'boolean') {
+      repinEnabled.value = res.enabled
+    }
   } catch {
     // non-fatal badge fetch
   }

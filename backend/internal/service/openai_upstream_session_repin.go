@@ -24,6 +24,9 @@ const (
 	// 上游号池会话自动换盐逃逸（默认对 OpenAI APIKey pool_mode 账号开启）。
 	AccountExtraSessionRepinDisabled = "session_repin_disabled"
 
+	// SettingKeyOpenAIUpstreamSessionRepinEnabled 为系统 settings 表中的全局总开关。
+	SettingKeyOpenAIUpstreamSessionRepinEnabled = "openai_upstream_session_repin_enabled"
+
 	// openAIUpstreamSessionRepinHeader 允许客户端/管理员手动强制触发一次换盐重绑。
 	openAIUpstreamSessionRepinHeader = "X-Sub2API-Repin"
 
@@ -81,11 +84,63 @@ type OpenAIUpstreamSessionRepinAccountSummary struct {
 
 // OpenAIUpstreamSessionRepinSnapshot 管理端前端查询换盐情况的快照响应。
 type OpenAIUpstreamSessionRepinSnapshot struct {
+	Enabled                bool                                       `json:"enabled"`
 	TotalEvents            int                                        `json:"total_events"`
 	ActiveRepinnedSessions int                                        `json:"active_repinned_sessions"`
 	ReasonCounts           map[string]int                             `json:"reason_counts"`
 	Accounts               []OpenAIUpstreamSessionRepinAccountSummary `json:"accounts"`
 	Events                 []OpenAIUpstreamSessionRepinEvent          `json:"events"`
+}
+
+var (
+	openAIUpstreamSessionRepinEnabled = func() *atomic.Bool {
+		v := &atomic.Bool{}
+		v.Store(true)
+		return v
+	}()
+	openAIUpstreamSessionRepinSettingMu   sync.RWMutex
+	openAIUpstreamSessionRepinSettingRepo SettingRepository
+)
+
+// IsOpenAIUpstreamSessionRepinEnabled 返回上游号池自动换盐全局开关状态。
+func IsOpenAIUpstreamSessionRepinEnabled() bool {
+	return openAIUpstreamSessionRepinEnabled.Load()
+}
+
+// BindOpenAIUpstreamSessionRepinSettingRepo 绑定 settings 仓库并在启动时恢复持久化开关状态。
+func BindOpenAIUpstreamSessionRepinSettingRepo(repo SettingRepository) {
+	openAIUpstreamSessionRepinSettingMu.Lock()
+	openAIUpstreamSessionRepinSettingRepo = repo
+	openAIUpstreamSessionRepinSettingMu.Unlock()
+	if repo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, err := repo.GetValue(ctx, SettingKeyOpenAIUpstreamSessionRepinEnabled)
+	if err != nil {
+		return
+	}
+	if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(raw)); parseErr == nil {
+		openAIUpstreamSessionRepinEnabled.Store(parsed)
+	}
+}
+
+// SetOpenAIUpstreamSessionRepinEnabled 切换上游号池自动换盐全局开关并持久化至 settings 表。
+func SetOpenAIUpstreamSessionRepinEnabled(ctx context.Context, enabled bool) error {
+	openAIUpstreamSessionRepinSettingMu.RLock()
+	repo := openAIUpstreamSessionRepinSettingRepo
+	openAIUpstreamSessionRepinSettingMu.RUnlock()
+	if repo != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := repo.Set(ctx, SettingKeyOpenAIUpstreamSessionRepinEnabled, strconv.FormatBool(enabled)); err != nil {
+			return err
+		}
+	}
+	openAIUpstreamSessionRepinEnabled.Store(enabled)
+	return nil
 }
 
 type openAIUpstreamSessionRepinEventLog struct {
@@ -182,6 +237,7 @@ func (l *openAIUpstreamSessionRepinEventLog) snapshot(accountID int64, limit int
 	}
 
 	return OpenAIUpstreamSessionRepinSnapshot{
+		Enabled:                IsOpenAIUpstreamSessionRepinEnabled(),
 		TotalEvents:            totalMatched,
 		ActiveRepinnedSessions: activeCount,
 		ReasonCounts:           reasonCounts,
@@ -230,6 +286,9 @@ type openAIUpstreamSessionRepinRequestCtx struct {
 }
 
 func accountSupportsOpenAIUpstreamSessionRepin(account *Account) bool {
+	if !IsOpenAIUpstreamSessionRepinEnabled() {
+		return false
+	}
 	if account == nil || account.ID <= 0 {
 		return false
 	}

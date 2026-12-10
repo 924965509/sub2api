@@ -669,3 +669,20 @@ func (h *UsageHandler) ClearSessionRepins(c *gin.Context) {
 	service.ClearOpenAIUpstreamSessionRepinEvents()
 	response.Success(c, gin.H{"cleared": true})
 }
+
+// ToggleSessionRepins toggles the global upstream pool session re-pin switch (persisted in settings).
+// PUT /api/v1/admin/usage/session-repins/toggle
+func (h *UsageHandler) ToggleSessionRepins(c *gin.Context) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request body: "+err.Error())
+		return
+	}
+	if err := service.SetOpenAIUpstreamSessionRepinEnabled(c.Request.Context(), req.Enabled); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"enabled": service.IsOpenAIUpstreamSessionRepinEnabled()})
+}

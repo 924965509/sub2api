@@ -120,6 +120,7 @@ export interface SessionRepinAccountSummary {
 }
 
 export interface SessionRepinSnapshot {
+  enabled: boolean
   total_events: number
   active_repinned_sessions: number
   reason_counts: Record<string, number>
@@ -262,6 +263,16 @@ export async function clearSessionRepins(): Promise<{ cleared: boolean }> {
   return data
 }
 
+/**
+ * Toggle global upstream pool session re-pin switch (admin only, persisted in DB settings)
+ */
+export async function toggleSessionRepins(enabled: boolean): Promise<{ enabled: boolean }> {
+  const { data } = await apiClient.put<{ enabled: boolean }>('/admin/usage/session-repins/toggle', {
+    enabled
+  })
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -271,7 +282,8 @@ export const adminUsageAPI = {
   createCleanupTask,
   cancelCleanupTask,
   listSessionRepins,
-  clearSessionRepins
+  clearSessionRepins,
+  toggleSessionRepins
 }
 
 export default adminUsageAPI

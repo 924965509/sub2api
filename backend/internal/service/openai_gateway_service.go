@@ -556,6 +556,9 @@ func NewOpenAIGatewayService(
 	if cfg != nil {
 		SetCodexIdentityEnforcementEnabled(!cfg.Gateway.DisableCodexIdentityEnforcement)
 	}
+	if settingService != nil && settingService.settingRepo != nil {
+		BindOpenAIUpstreamSessionRepinSettingRepo(settingService.settingRepo)
+	}
 	svc := &OpenAIGatewayService{
 		accountRepo:         accountRepo,
 		usageLogRepo:        usageLogRepo,

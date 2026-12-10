@@ -240,3 +240,26 @@ func TestOpenAIUpstreamSessionRepin_SnapshotAndClear(t *testing.T) {
 	require.Equal(t, 0, afterClear.TotalEvents)
 	require.Empty(t, afterClear.Events)
 }
+
+func TestOpenAIUpstreamSessionRepin_GlobalToggleDisablesAndReenables(t *testing.T) {
+	t.Cleanup(func() {
+		_ = SetOpenAIUpstreamSessionRepinEnabled(context.Background(), true)
+	})
+	svc := &OpenAIGatewayService{}
+	account := newTestPoolOpenAIAccount(2229)
+	origBody := []byte(`{"model":"gpt-6.2-sol","prompt_cache_key":"toggle-sess"}`)
+
+	require.NoError(t, SetOpenAIUpstreamSessionRepinEnabled(context.Background(), false))
+	require.False(t, IsOpenAIUpstreamSessionRepinEnabled())
+	require.False(t, SnapshotOpenAIUpstreamSessionRepinEvents(0, 10).Enabled)
+	require.False(t, accountSupportsOpenAIUpstreamSessionRepin(account))
+
+	cOff := newRepinTestGinContext("toggle-sess", "ts-keep", true)
+	outOff := svc.prepareOpenAIUpstreamSessionRepin(cOff, account, origBody)
+	require.Equal(t, origBody, outOff, "disabled global switch must not rewrite session even with manual header")
+
+	require.NoError(t, SetOpenAIUpstreamSessionRepinEnabled(context.Background(), true))
+	require.True(t, IsOpenAIUpstreamSessionRepinEnabled())
+	require.True(t, SnapshotOpenAIUpstreamSessionRepinEvents(0, 10).Enabled)
+	require.True(t, accountSupportsOpenAIUpstreamSessionRepin(account))
+}

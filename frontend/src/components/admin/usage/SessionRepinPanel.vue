@@ -1,5 +1,46 @@
 <template>
   <div class="space-y-4 p-4 sm:p-5">
+    <!-- 顶部总开关提示栏 -->
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-colors"
+      :class="snapshot.enabled
+        ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-800/60 dark:bg-emerald-950/30'
+        : 'border-gray-200 bg-gray-100/80 dark:border-dark-600 dark:bg-dark-800/80'"
+    >
+      <div class="flex items-center gap-2.5">
+        <span
+          class="inline-block h-2.5 w-2.5 rounded-full"
+          :class="snapshot.enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+        />
+        <div>
+          <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
+            自动换盐逃逸：{{ snapshot.enabled ? '已开启' : '已手动关闭' }}
+          </div>
+          <div class="text-xs text-gray-500 dark:text-gray-400">
+            {{
+              snapshot.enabled
+                ? '正在监控所有 OpenAI APIKey 号池账号，异常时自动换盐逃离慢/降智号（持久化保存）'
+                : '当前已暂停所有会话换盐改写与自动触发；点击右侧开关可随时恢复'
+            }}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        :aria-checked="snapshot.enabled"
+        :disabled="toggling"
+        class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-dark-900"
+        :class="snapshot.enabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-600'"
+        @click="handleToggleEnabled"
+      >
+        <span
+          class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
+          :class="snapshot.enabled ? 'translate-x-5' : 'translate-x-0'"
+        />
+      </button>
+    </div>
+
     <!-- 顶部统计卡 -->
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <div class="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-700 dark:bg-dark-800/70">
@@ -193,17 +234,20 @@ import Icon from '@/components/icons/Icon.vue'
 
 const emit = defineEmits<{
   (e: 'update:total', count: number): void
+  (e: 'update:enabled', enabled: boolean): void
 }>()
 
 const appStore = useAppStore()
 const loading = ref(false)
 const clearing = ref(false)
+const toggling = ref(false)
 const autoRefresh = ref(true)
 const selectedAccountId = ref<number | null>(null)
 const copiedId = ref<string | null>(null)
 let refreshTimer: number | null = null
 
 const snapshot = ref<SessionRepinSnapshot>({
+  enabled: true,
   total_events: 0,
   active_repinned_sessions: 0,
   reason_counts: {},
@@ -232,12 +276,14 @@ const load = async () => {
       limit: 200
     })
     snapshot.value = {
+      enabled: res?.enabled ?? true,
       total_events: res?.total_events ?? 0,
       active_repinned_sessions: res?.active_repinned_sessions ?? 0,
       reason_counts: res?.reason_counts ?? {},
       accounts: res?.accounts ?? [],
       events: res?.events ?? []
     }
+    emit('update:enabled', snapshot.value.enabled)
     if (selectedAccountId.value === null) {
       emit('update:total', snapshot.value.total_events)
     }
@@ -252,6 +298,25 @@ const load = async () => {
 const selectAccount = (accountId: number | null) => {
   selectedAccountId.value = accountId
   void load()
+}
+
+const handleToggleEnabled = async () => {
+  if (toggling.value) return
+  const next = !snapshot.value.enabled
+  toggling.value = true
+  try {
+    const res = await adminUsageAPI.toggleSessionRepins(next)
+    snapshot.value.enabled = res?.enabled ?? next
+    emit('update:enabled', snapshot.value.enabled)
+    appStore.showSuccess(
+      snapshot.value.enabled ? '已开启自动换盐逃逸' : '已关闭自动换盐逃逸（重启后保持关闭）'
+    )
+  } catch (err) {
+    console.error('Failed to toggle session repins:', err)
+    appStore.showError('切换自动换盐开关失败')
+  } finally {
+    toggling.value = false
+  }
 }
 
 const clearHistory = async () => {
