@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -27,15 +29,16 @@ const (
 
 	openAIUpstreamSessionRepinContextKey = "openai_upstream_session_repin_ctx"
 
-	openAIUpstreamSessionRepinTTL            = 2 * time.Hour
-	openAIUpstreamSessionRepinCooldown       = 60 * time.Second
-	openAIUpstreamSessionRepinBigCtxMin      = 80000
-	openAIUpstreamSessionRepinSlowTTFBMs     = 20000
-	openAIUpstreamSessionRepinSevereTTFBMs   = 25000
-	openAIUpstreamSessionRepinLowOutputMax   = 120
-	openAIUpstreamSessionRepinLowTPSMax      = 3.0
-	openAIUpstreamSessionRepinStreakTrigger  = 2
-	openAIUpstreamSessionRepinSweepInterval  = 256
+	openAIUpstreamSessionRepinTTL           = 2 * time.Hour
+	openAIUpstreamSessionRepinCooldown      = 60 * time.Second
+	openAIUpstreamSessionRepinBigCtxMin     = 80000
+	openAIUpstreamSessionRepinSlowTTFBMs    = 20000
+	openAIUpstreamSessionRepinSevereTTFBMs  = 25000
+	openAIUpstreamSessionRepinLowOutputMax  = 120
+	openAIUpstreamSessionRepinLowTPSMax     = 3.0
+	openAIUpstreamSessionRepinStreakTrigger = 2
+	openAIUpstreamSessionRepinSweepInterval = 256
+	openAIUpstreamSessionRepinMaxEvents     = 500
 )
 
 var openAIUpstreamSessionRepinStickyHeaders = []string{
@@ -46,6 +49,164 @@ var openAIUpstreamSessionRepinStickyHeaders = []string{
 	"x-session-affinity",
 	"x-conversation-id",
 	"x-opencode-session",
+}
+
+// OpenAIUpstreamSessionRepinEvent 记录一次上游号池会话自动/手动换盐逃逸事件，供管理端前端实时展示。
+type OpenAIUpstreamSessionRepinEvent struct {
+	ID                uint64    `json:"id"`
+	CreatedAt         time.Time `json:"created_at"`
+	AccountID         int64     `json:"account_id"`
+	AccountName       string    `json:"account_name"`
+	APIKeyID          int64     `json:"api_key_id"`
+	APIKeyName        string    `json:"api_key_name"`
+	Model             string    `json:"model"`
+	SessionHash       string    `json:"session_hash"`
+	Generation        int       `json:"generation"`
+	Reason            string    `json:"reason"`
+	StatusCode        int       `json:"status_code,omitempty"`
+	InputTokens       int       `json:"input_tokens,omitempty"`
+	CacheReadTokens   int       `json:"cache_read_tokens,omitempty"`
+	OutputTokens      int       `json:"output_tokens,omitempty"`
+	FirstTokenMs      int       `json:"first_token_ms,omitempty"`
+	DurationMs        int64     `json:"duration_ms,omitempty"`
+	UpstreamRequestID string    `json:"upstream_request_id,omitempty"`
+}
+
+// OpenAIUpstreamSessionRepinAccountSummary 按账号汇总的换盐次数。
+type OpenAIUpstreamSessionRepinAccountSummary struct {
+	AccountID   int64  `json:"account_id"`
+	AccountName string `json:"account_name"`
+	Count       int    `json:"count"`
+}
+
+// OpenAIUpstreamSessionRepinSnapshot 管理端前端查询换盐情况的快照响应。
+type OpenAIUpstreamSessionRepinSnapshot struct {
+	TotalEvents            int                                        `json:"total_events"`
+	ActiveRepinnedSessions int                                        `json:"active_repinned_sessions"`
+	ReasonCounts           map[string]int                             `json:"reason_counts"`
+	Accounts               []OpenAIUpstreamSessionRepinAccountSummary `json:"accounts"`
+	Events                 []OpenAIUpstreamSessionRepinEvent          `json:"events"`
+}
+
+type openAIUpstreamSessionRepinEventLog struct {
+	mu           sync.RWMutex
+	seq          atomic.Uint64
+	events       []OpenAIUpstreamSessionRepinEvent
+	activeStates map[string]time.Time // storeKey -> expiresAt (only for generation > 0)
+}
+
+var defaultOpenAIUpstreamSessionRepinLog = &openAIUpstreamSessionRepinEventLog{
+	activeStates: make(map[string]time.Time),
+}
+
+func (l *openAIUpstreamSessionRepinEventLog) record(storeKey string, expiresAt time.Time, ev OpenAIUpstreamSessionRepinEvent) {
+	if l == nil {
+		return
+	}
+	ev.ID = l.seq.Add(1)
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if storeKey != "" && !expiresAt.IsZero() {
+		l.activeStates[storeKey] = expiresAt
+	}
+	if len(l.events) >= openAIUpstreamSessionRepinMaxEvents {
+		copy(l.events, l.events[1:])
+		l.events[len(l.events)-1] = ev
+	} else {
+		l.events = append(l.events, ev)
+	}
+}
+
+func (l *openAIUpstreamSessionRepinEventLog) snapshot(accountID int64, limit int) OpenAIUpstreamSessionRepinSnapshot {
+	if limit <= 0 || limit > openAIUpstreamSessionRepinMaxEvents {
+		limit = 200
+	}
+	now := time.Now()
+
+	l.mu.Lock()
+	for k, exp := range l.activeStates {
+		if now.After(exp) {
+			delete(l.activeStates, k)
+		}
+	}
+	activeCount := len(l.activeStates)
+	copied := make([]OpenAIUpstreamSessionRepinEvent, len(l.events))
+	copy(copied, l.events)
+	l.mu.Unlock()
+
+	reasonCounts := make(map[string]int)
+	accountMap := make(map[int64]*OpenAIUpstreamSessionRepinAccountSummary)
+	filtered := make([]OpenAIUpstreamSessionRepinEvent, 0, len(copied))
+
+	// Newest first
+	for i := len(copied) - 1; i >= 0; i-- {
+		ev := copied[i]
+		if summary, ok := accountMap[ev.AccountID]; ok {
+			summary.Count++
+			if summary.AccountName == "" && ev.AccountName != "" {
+				summary.AccountName = ev.AccountName
+			}
+		} else {
+			accountMap[ev.AccountID] = &OpenAIUpstreamSessionRepinAccountSummary{
+				AccountID:   ev.AccountID,
+				AccountName: ev.AccountName,
+				Count:       1,
+			}
+		}
+		if accountID > 0 && ev.AccountID != accountID {
+			continue
+		}
+		reasonCounts[ev.Reason]++
+		if len(filtered) < limit {
+			filtered = append(filtered, ev)
+		}
+	}
+
+	accounts := make([]OpenAIUpstreamSessionRepinAccountSummary, 0, len(accountMap))
+	for _, s := range accountMap {
+		accounts = append(accounts, *s)
+	}
+	sort.Slice(accounts, func(i, j int) bool {
+		if accounts[i].Count != accounts[j].Count {
+			return accounts[i].Count > accounts[j].Count
+		}
+		return accounts[i].AccountID < accounts[j].AccountID
+	})
+
+	totalMatched := 0
+	for _, c := range reasonCounts {
+		totalMatched += c
+	}
+
+	return OpenAIUpstreamSessionRepinSnapshot{
+		TotalEvents:            totalMatched,
+		ActiveRepinnedSessions: activeCount,
+		ReasonCounts:           reasonCounts,
+		Accounts:               accounts,
+		Events:                 filtered,
+	}
+}
+
+func (l *openAIUpstreamSessionRepinEventLog) clear() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.events = nil
+	l.mu.Unlock()
+}
+
+// SnapshotOpenAIUpstreamSessionRepinEvents 返回当前进程记录的上游号池自动换盐事件快照（管理端前端展示）。
+func SnapshotOpenAIUpstreamSessionRepinEvents(accountID int64, limit int) OpenAIUpstreamSessionRepinSnapshot {
+	return defaultOpenAIUpstreamSessionRepinLog.snapshot(accountID, limit)
+}
+
+// ClearOpenAIUpstreamSessionRepinEvents 清空内存中的换盐事件展示记录（不影响活跃会话的换盐状态）。
+func ClearOpenAIUpstreamSessionRepinEvents() {
+	defaultOpenAIUpstreamSessionRepinLog.clear()
 }
 
 type openAIUpstreamSessionRepinState struct {
@@ -62,6 +223,8 @@ type openAIUpstreamSessionRepinState struct {
 type openAIUpstreamSessionRepinRequestCtx struct {
 	accountID      int64
 	storeKey       string
+	sessionHash    string
+	model          string
 	generation     int
 	stripTurnState bool
 }
@@ -117,6 +280,26 @@ func isManualOpenAIUpstreamSessionRepinRequested(c *gin.Context) bool {
 	}
 	v := strings.ToLower(strings.TrimSpace(c.GetHeader(openAIUpstreamSessionRepinHeader)))
 	return v == "1" || v == "true" || v == "yes"
+}
+
+func repinAPIKeyName(c *gin.Context) string {
+	if ak := getAPIKeyFromContext(c); ak != nil {
+		return strings.TrimSpace(ak.Name)
+	}
+	return ""
+}
+
+func repinUpstreamRequestID(account *Account, h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if id := UpstreamRequestIDFromHeaders(account, h); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(h.Get("x-sub2api-usage-id")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(h.Get("x-request-id"))
 }
 
 func (s *OpenAIGatewayService) loadOrCreateOpenAIUpstreamSessionRepinState(storeKey string, now time.Time) *openAIUpstreamSessionRepinState {
@@ -202,6 +385,9 @@ func (s *OpenAIGatewayService) prepareOpenAIUpstreamSessionRepin(
 		return body
 	}
 
+	sessionHash := hashSensitiveValueForLog(rawSeed)
+	reqModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+
 	now := time.Now()
 	st := s.loadOrCreateOpenAIUpstreamSessionRepinState(storeKey, now)
 	st.mu.Lock()
@@ -212,12 +398,25 @@ func (s *OpenAIGatewayService) prepareOpenAIUpstreamSessionRepin(
 		st.lastHadCacheHit = false
 		st.lastRepinAt = now
 		st.expiresAt = now.Add(openAIUpstreamSessionRepinTTL)
+		gen := st.generation
+		exp := st.expiresAt
+		defaultOpenAIUpstreamSessionRepinLog.record(storeKey, exp, OpenAIUpstreamSessionRepinEvent{
+			CreatedAt:   now,
+			AccountID:   account.ID,
+			AccountName: account.Name,
+			APIKeyID:    getAPIKeyIDFromContext(c),
+			APIKeyName:  repinAPIKeyName(c),
+			Model:       reqModel,
+			SessionHash: sessionHash,
+			Generation:  gen,
+			Reason:      "manual_header",
+		})
 		logger.L().Warn("openai_upstream_session_repinned",
 			zap.Int64("account_id", account.ID),
 			zap.String("account_name", account.Name),
 			zap.Int64("api_key_id", getAPIKeyIDFromContext(c)),
-			zap.String("session_sha256", hashSensitiveValueForLog(rawSeed)),
-			zap.Int("generation", st.generation),
+			zap.String("session_sha256", sessionHash),
+			zap.Int("generation", gen),
 			zap.String("reason", "manual_header"),
 		)
 	}
@@ -228,6 +427,8 @@ func (s *OpenAIGatewayService) prepareOpenAIUpstreamSessionRepin(
 	c.Set(openAIUpstreamSessionRepinContextKey, openAIUpstreamSessionRepinRequestCtx{
 		accountID:      account.ID,
 		storeKey:       storeKey,
+		sessionHash:    sessionHash,
+		model:          reqModel,
 		generation:     generation,
 		stripTurnState: stripTurnState,
 	})
@@ -346,12 +547,12 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamSessionRepinResult(
 		(outputTokens <= openAIUpstreamSessionRepinLowOutputMax || (outputTokens > 0 && effectiveTPS < openAIUpstreamSessionRepinLowTPSMax))
 
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.expiresAt = now.Add(openAIUpstreamSessionRepinTTL)
 
 	// 仅在当前代际已完成过至少 1 轮（或此前已命中过缓存）后，才把大上下文 0 缓存视作异常掉缓存；
 	// 避免新会话首轮或换盐后的首轮缓存预热误触发。
 	if st.generation != reqCtx.generation {
+		st.mu.Unlock()
 		return
 	}
 	warmExpected := st.turnsInGeneration > 0 || st.lastHadCacheHit
@@ -377,13 +578,16 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamSessionRepinResult(
 		if cacheReadTokens > 0 {
 			st.lastHadCacheHit = true
 		}
+		st.mu.Unlock()
 		return
 	}
 
 	if reason == "" {
+		st.mu.Unlock()
 		return
 	}
 	if !st.lastRepinAt.IsZero() && now.Sub(st.lastRepinAt) < openAIUpstreamSessionRepinCooldown {
+		st.mu.Unlock()
 		return
 	}
 
@@ -392,19 +596,47 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamSessionRepinResult(
 	st.consecutiveBad = 0
 	st.lastHadCacheHit = false
 	st.lastRepinAt = now
+	newGen := st.generation
+	exp := st.expiresAt
+	st.mu.Unlock()
+
+	modelName := strings.TrimSpace(result.Model)
+	if modelName == "" {
+		modelName = reqCtx.model
+	}
+	upstreamReqID := repinUpstreamRequestID(account, result.UpstreamHeaders)
+
+	defaultOpenAIUpstreamSessionRepinLog.record(reqCtx.storeKey, exp, OpenAIUpstreamSessionRepinEvent{
+		CreatedAt:         now,
+		AccountID:         account.ID,
+		AccountName:       account.Name,
+		APIKeyID:          getAPIKeyIDFromContext(c),
+		APIKeyName:        repinAPIKeyName(c),
+		Model:             modelName,
+		SessionHash:       reqCtx.sessionHash,
+		Generation:        newGen,
+		Reason:            reason,
+		InputTokens:       inputTokens,
+		CacheReadTokens:   cacheReadTokens,
+		OutputTokens:      outputTokens,
+		FirstTokenMs:      firstTokenMs,
+		DurationMs:        durationMs,
+		UpstreamRequestID: upstreamReqID,
+	})
 
 	logger.FromContext(ctx).Warn("openai_upstream_session_repinned",
 		zap.String("component", "service.openai_gateway"),
 		zap.Int64("account_id", account.ID),
 		zap.String("account_name", account.Name),
 		zap.Int64("api_key_id", getAPIKeyIDFromContext(c)),
-		zap.Int("generation", st.generation),
+		zap.Int("generation", newGen),
 		zap.String("reason", reason),
 		zap.Int("input_tokens", inputTokens),
 		zap.Int("cache_read_tokens", cacheReadTokens),
 		zap.Int("output_tokens", outputTokens),
 		zap.Int("first_token_ms", firstTokenMs),
 		zap.Int64("duration_ms", durationMs),
+		zap.String("upstream_request_id", upstreamReqID),
 	)
 }
 
@@ -434,15 +666,16 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamSessionRepinError(
 	now := time.Now()
 	st := s.loadOrCreateOpenAIUpstreamSessionRepinState(reqCtx.storeKey, now)
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.expiresAt = now.Add(openAIUpstreamSessionRepinTTL)
 
 	immediate := statusCode == http.StatusServiceUnavailable && bytes.Contains(respBody, []byte("serverless_unavailable"))
 	st.consecutiveBad++
 	if !immediate && st.consecutiveBad < openAIUpstreamSessionRepinStreakTrigger {
+		st.mu.Unlock()
 		return
 	}
 	if !st.lastRepinAt.IsZero() && now.Sub(st.lastRepinAt) < openAIUpstreamSessionRepinCooldown {
+		st.mu.Unlock()
 		return
 	}
 
@@ -451,17 +684,34 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamSessionRepinError(
 	st.consecutiveBad = 0
 	st.lastHadCacheHit = false
 	st.lastRepinAt = now
+	newGen := st.generation
+	exp := st.expiresAt
+	st.mu.Unlock()
 
 	reason := fmt.Sprintf("upstream_http_%d", statusCode)
 	if immediate {
 		reason = "upstream_503_serverless_unavailable"
 	}
+
+	defaultOpenAIUpstreamSessionRepinLog.record(reqCtx.storeKey, exp, OpenAIUpstreamSessionRepinEvent{
+		CreatedAt:   now,
+		AccountID:   account.ID,
+		AccountName: account.Name,
+		APIKeyID:    getAPIKeyIDFromContext(c),
+		APIKeyName:  repinAPIKeyName(c),
+		Model:       reqCtx.model,
+		SessionHash: reqCtx.sessionHash,
+		Generation:  newGen,
+		Reason:      reason,
+		StatusCode:  statusCode,
+	})
+
 	logger.FromContext(ctx).Warn("openai_upstream_session_repinned",
 		zap.String("component", "service.openai_gateway"),
 		zap.Int64("account_id", account.ID),
 		zap.String("account_name", account.Name),
 		zap.Int64("api_key_id", getAPIKeyIDFromContext(c)),
-		zap.Int("generation", st.generation),
+		zap.Int("generation", newGen),
 		zap.String("reason", reason),
 		zap.Int("status_code", statusCode),
 	)

@@ -93,6 +93,40 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   status_code?: number | null
 }
 
+export interface SessionRepinEvent {
+  id: number
+  created_at: string
+  account_id: number
+  account_name: string
+  api_key_id: number
+  api_key_name: string
+  model: string
+  session_hash: string
+  generation: number
+  reason: string
+  status_code?: number
+  input_tokens?: number
+  cache_read_tokens?: number
+  output_tokens?: number
+  first_token_ms?: number
+  duration_ms?: number
+  upstream_request_id?: string
+}
+
+export interface SessionRepinAccountSummary {
+  account_id: number
+  account_name: string
+  count: number
+}
+
+export interface SessionRepinSnapshot {
+  total_events: number
+  active_repinned_sessions: number
+  reason_counts: Record<string, number>
+  accounts: SessionRepinAccountSummary[]
+  events: SessionRepinEvent[]
+}
+
 // ==================== API Functions ====================
 
 /**
@@ -207,6 +241,27 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
+/**
+ * List recent upstream pool session re-pin events (admin only)
+ */
+export async function listSessionRepins(params?: {
+  account_id?: number
+  limit?: number
+}): Promise<SessionRepinSnapshot> {
+  const { data } = await apiClient.get<SessionRepinSnapshot>('/admin/usage/session-repins', {
+    params
+  })
+  return data
+}
+
+/**
+ * Clear in-memory session re-pin event display history (admin only)
+ */
+export async function clearSessionRepins(): Promise<{ cleared: boolean }> {
+  const { data } = await apiClient.post<{ cleared: boolean }>('/admin/usage/session-repins/clear')
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -214,7 +269,9 @@ export const adminUsageAPI = {
   searchApiKeys,
   listCleanupTasks,
   createCleanupTask,
-  cancelCleanupTask
+  cancelCleanupTask,
+  listSessionRepins,
+  clearSessionRepins
 }
 
 export default adminUsageAPI

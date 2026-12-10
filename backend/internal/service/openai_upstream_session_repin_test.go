@@ -193,3 +193,50 @@ func TestOpenAIUpstreamSessionRepin_SkipsNonPoolOrDisabledAccounts(t *testing.T)
 	out := svc.prepareOpenAIUpstreamSessionRepin(c, disabled, origBody)
 	require.Equal(t, origBody, out)
 }
+
+func TestOpenAIUpstreamSessionRepin_SnapshotAndClear(t *testing.T) {
+	ClearOpenAIUpstreamSessionRepinEvents()
+	svc := &OpenAIGatewayService{}
+	account := newTestPoolOpenAIAccount(2229)
+	account.Extra = map[string]any{AccountExtraUpstreamRequestIDHeader: "x-sub2api-usage-id"}
+	origSession := "snap-sess-1"
+	origBody := []byte(`{"model":"gpt-6.2-sol","prompt_cache_key":"snap-sess-1"}`)
+
+	c1 := newRepinTestGinContext(origSession, "", false)
+	c1.Set("api_key", &APIKey{ID: 133, Name: "zxx"})
+	svc.prepareOpenAIUpstreamSessionRepin(c1, account, origBody)
+	ft1 := 5000
+	svc.observeOpenAIUpstreamSessionRepinResult(context.Background(), c1, account, &OpenAIForwardResult{
+		Model:        "gpt-6.2-sol",
+		Usage:        OpenAIUsage{InputTokens: 30000, CacheReadInputTokens: 150000, OutputTokens: 500},
+		FirstTokenMs: &ft1,
+		Duration:     12 * time.Second,
+	})
+
+	c2 := newRepinTestGinContext(origSession, "", false)
+	c2.Set("api_key", &APIKey{ID: 133, Name: "zxx"})
+	svc.prepareOpenAIUpstreamSessionRepin(c2, account, origBody)
+	ft2 := 33061
+	svc.observeOpenAIUpstreamSessionRepinResult(context.Background(), c2, account, &OpenAIForwardResult{
+		Model:           "gpt-6.2-sol",
+		UpstreamHeaders: http.Header{"X-Sub2api-Usage-Id": []string{"client:abc-123"}},
+		Usage:           OpenAIUsage{InputTokens: 195755, CacheReadInputTokens: 0, OutputTokens: 45},
+		FirstTokenMs:    &ft2,
+		Duration:        36497 * time.Millisecond,
+	})
+
+	snap := SnapshotOpenAIUpstreamSessionRepinEvents(2229, 50)
+	require.GreaterOrEqual(t, snap.TotalEvents, 1)
+	require.NotEmpty(t, snap.Events)
+	top := snap.Events[0]
+	require.Equal(t, int64(2229), top.AccountID)
+	require.Equal(t, "zxx", top.APIKeyName)
+	require.Equal(t, "gpt-6.2-sol", top.Model)
+	require.Equal(t, "big_context_cache_drop_and_slow_ttfb", top.Reason)
+	require.Equal(t, "client:abc-123", top.UpstreamRequestID)
+
+	ClearOpenAIUpstreamSessionRepinEvents()
+	afterClear := SnapshotOpenAIUpstreamSessionRepinEvents(0, 50)
+	require.Equal(t, 0, afterClear.TotalEvents)
+	require.Empty(t, afterClear.Events)
+}

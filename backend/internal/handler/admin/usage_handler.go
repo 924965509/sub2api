@@ -644,3 +644,28 @@ func (h *UsageHandler) CancelCleanupTask(c *gin.Context) {
 	logger.LegacyPrintf("handler.admin.usage", "[UsageCleanup] 清理任务已取消: task=%d operator=%d", taskID, subject.UserID)
 	response.Success(c, gin.H{"id": taskID, "status": service.UsageCleanupStatusCanceled})
 }
+
+// ListSessionRepins returns recent upstream pool session re-pin events for admin monitoring.
+// GET /api/v1/admin/usage/session-repins
+func (h *UsageHandler) ListSessionRepins(c *gin.Context) {
+	var accountID int64
+	if raw := strings.TrimSpace(c.Query("account_id")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			accountID = parsed
+		}
+	}
+	limit := 200
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	response.Success(c, service.SnapshotOpenAIUpstreamSessionRepinEvents(accountID, limit))
+}
+
+// ClearSessionRepins clears the in-memory session re-pin event history shown in the admin panel.
+// POST /api/v1/admin/usage/session-repins/clear
+func (h *UsageHandler) ClearSessionRepins(c *gin.Context) {
+	service.ClearOpenAIUpstreamSessionRepinEvents()
+	response.Success(c, gin.H{"cleared": true})
+}
