@@ -95,7 +95,7 @@
           </button>
         </div>
 
-        <UsageFilters v-show="activeTab !== 'repins'" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab === 'repins' ? 'usage' : activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <UsageFilters v-show="activeTab !== 'repins' && activeTab !== 'cache'" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab === 'repins' || activeTab === 'cache' ? 'usage' : activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
@@ -181,6 +181,16 @@
             @update:enabled="repinEnabled = $event"
           />
         </div>
+        <div v-if="channelCacheMounted" v-show="activeTab === 'cache'" class="overflow-hidden rounded-b-2xl">
+          <ChannelCacheCalculatorPanel
+            ref="channelCachePanelRef"
+            :start-date="startDate"
+            :end-date="endDate"
+            :group-id="filters.group_id"
+            :account-id="filters.account_id"
+            :model="filters.model"
+          />
+        </div>
       </div>
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
     </div>
@@ -217,6 +227,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import SessionRepinPanel from '@/components/admin/usage/SessionRepinPanel.vue'
+import ChannelCacheCalculatorPanel from '@/components/admin/usage/ChannelCacheCalculatorPanel.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
@@ -813,16 +824,19 @@ const loadSavedColumns = () => {
 }
 
 // Detail tabs
-type DetailTab = 'usage' | 'errors' | 'ranking' | 'repins'
+type DetailTab = 'usage' | 'errors' | 'ranking' | 'repins' | 'cache'
 const activeTab = ref<DetailTab>('usage')
 const repinTotal = ref(0)
 const repinEnabled = ref(true)
 const repinsMounted = ref(false)
 const repinPanelRef = ref<InstanceType<typeof SessionRepinPanel> | null>(null)
+const channelCacheMounted = ref(false)
+const channelCachePanelRef = ref<InstanceType<typeof ChannelCacheCalculatorPanel> | null>(null)
 const detailTabs = computed(() => [
   { key: 'usage' as const, label: t('usage.tabs.usage'), icon: 'document' as const },
   { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
   { key: 'ranking' as const, label: t('usage.tabs.ranking'), icon: 'chart' as const },
+  { key: 'cache' as const, label: t('usage.tabs.channelCache'), icon: 'calculator' as const },
   { key: 'repins' as const, label: '自动换盐', icon: 'refresh' as const },
 ])
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
@@ -848,6 +862,10 @@ const switchTab = (tab: DetailTab) => {
   if (tab === 'repins') {
     repinsMounted.value = true
     repinPanelRef.value?.reload()
+  }
+  if (tab === 'cache') {
+    channelCacheMounted.value = true
+    channelCachePanelRef.value?.reload()
   }
 }
 

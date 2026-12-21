@@ -774,6 +774,7 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.GET("/session-repins", h.Admin.Usage.ListSessionRepins)
 		usage.POST("/session-repins/clear", h.Admin.Usage.ClearSessionRepins)
 		usage.PUT("/session-repins/toggle", h.Admin.Usage.ToggleSessionRepins)
+		usage.GET("/channel-cache-stats", h.Admin.Usage.ChannelCacheStats)
 	}
 }
 

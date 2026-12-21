@@ -753,16 +753,23 @@ describe('admin UsageView ranking tab', () => {
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
         UserTokenRanking: UserTokenRankingStub, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+        ChannelCacheCalculatorPanel: { template: '<div data-test="channel-cache" />' },
+        SessionRepinPanel: { template: '<div data-test="session-repins" />' },
       } },
     })
     vi.advanceTimersByTime(120)
     await flushPromises()
 
-    // 懒挂载:切到排行 tab 前不渲染
+    // 懒挂载:切到排行/渠道缓存 tab 前不渲染
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="channel-cache"]').exists()).toBe(false)
 
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
-    expect(tabs).toHaveLength(3)
+    expect(tabs).toHaveLength(5)
+    await tabs[3].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="channel-cache"]').exists()).toBe(true)
+
     await tabs[2].trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(true)

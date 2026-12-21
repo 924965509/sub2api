@@ -686,3 +686,74 @@ func (h *UsageHandler) ToggleSessionRepins(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"enabled": service.IsOpenAIUpstreamSessionRepinEnabled()})
 }
+
+// ChannelCacheStats returns aggregated channel/account cache hit rates, transfer impact, and gross margin stats.
+// GET /api/v1/admin/usage/channel-cache-stats
+func (h *UsageHandler) ChannelCacheStats(c *gin.Context) {
+	var accountID, groupID int64
+	if raw := strings.TrimSpace(c.Query("account_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid account_id")
+			return
+		}
+		accountID = id
+	}
+	if raw := strings.TrimSpace(c.Query("group_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid group_id")
+			return
+		}
+		groupID = id
+	}
+
+	userTZ := c.Query("timezone")
+	now := timezone.NowInUserLocation(userTZ)
+	var startTime, endTime time.Time
+
+	startDateStr := strings.TrimSpace(c.Query("start_date"))
+	endDateStr := strings.TrimSpace(c.Query("end_date"))
+	if startDateStr != "" && endDateStr != "" {
+		var err error
+		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return
+		}
+		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return
+		}
+		endTime = endTime.AddDate(0, 0, 1)
+	} else {
+		period := c.DefaultQuery("period", "week")
+		switch period {
+		case "today":
+			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		case "month":
+			startTime = now.AddDate(0, -1, 0)
+		default:
+			startTime = now.AddDate(0, 0, -7)
+		}
+		endTime = now
+	}
+
+	filter := service.ChannelCacheStatsFilter{
+		StartTime: startTime,
+		EndTime:   endTime,
+		GroupBy:   service.NormalizeChannelCacheGroupBy(c.Query("group_by")),
+		GroupID:   groupID,
+		AccountID: accountID,
+		Platform:  strings.TrimSpace(c.Query("platform")),
+		Model:     strings.TrimSpace(c.Query("model")),
+	}
+
+	res, err := h.usageService.GetChannelCacheStats(c.Request.Context(), filter)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}

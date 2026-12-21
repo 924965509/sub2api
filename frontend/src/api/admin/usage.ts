@@ -273,6 +273,115 @@ export async function toggleSessionRepins(enabled: boolean): Promise<{ enabled: 
   return data
 }
 
+export type ChannelCacheStatsGroupBy = 'account' | 'channel' | 'model'
+
+export interface ChannelCacheStatsItem {
+  key: string
+  group_by: ChannelCacheStatsGroupBy
+  account_id?: number
+  account_name?: string
+  account_count: number
+  channel_id?: number | null
+  channel_name: string
+  channel_host: string
+  platform: string
+  account_type?: string
+  model?: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  cache_creation_5m_tokens: number
+  cache_creation_1h_tokens: number
+  cache_creation_30m_tokens: number
+  cache_creation_12h_tokens: number
+  prompt_tokens: number
+  total_tokens: number
+  billed_cache_hit_rate: number
+  cache_write_ratio: number
+  transfer_ratio: number
+  transfer_target?: string
+  transfer_models?: string
+  estimated_upstream_cache_read_tokens: number
+  estimated_upstream_cache_hit_rate: number
+  estimated_transferred_tokens: number
+  estimated_transfer_cost_delta: number
+  estimated_pre_transfer_total_cost: number
+  estimated_cache_savings: number
+  input_cost: number
+  output_cost: number
+  cache_read_cost: number
+  cache_creation_cost: number
+  total_cost: number
+  actual_cost: number
+  account_cost: number
+  gross_profit: number
+  gross_margin: number
+  account_rate_multiplier: number
+  effective_group_multiplier: number
+  effective_account_multiplier: number
+}
+
+export interface ChannelCacheStatsSummary {
+  total_items: number
+  total_requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  prompt_tokens: number
+  total_tokens: number
+  billed_cache_hit_rate: number
+  cache_write_ratio: number
+  estimated_upstream_cache_read_tokens: number
+  estimated_upstream_cache_hit_rate: number
+  estimated_transferred_tokens: number
+  estimated_transfer_cost_delta: number
+  estimated_pre_transfer_total_cost: number
+  estimated_cache_savings: number
+  total_cost: number
+  actual_cost: number
+  account_cost: number
+  gross_profit: number
+  gross_margin: number
+  effective_group_multiplier: number
+  effective_account_multiplier: number
+}
+
+export interface ChannelCacheStatsResponse {
+  group_by: ChannelCacheStatsGroupBy
+  start_time: string
+  end_time: string
+  summary: ChannelCacheStatsSummary
+  items: ChannelCacheStatsItem[]
+}
+
+export interface ChannelCacheStatsQueryParams {
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  period?: 'today' | 'week' | 'month'
+  group_by?: ChannelCacheStatsGroupBy
+  group_id?: number
+  account_id?: number
+  platform?: string
+  model?: string
+}
+
+/**
+ * Get aggregated channel/account cache hit rates, transfer impact, and gross margin stats (admin only)
+ */
+export async function getChannelCacheStats(
+  params?: ChannelCacheStatsQueryParams
+): Promise<ChannelCacheStatsResponse> {
+  const { data } = await apiClient.get<ChannelCacheStatsResponse>(
+    '/admin/usage/channel-cache-stats',
+    { params }
+  )
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -283,7 +392,8 @@ export const adminUsageAPI = {
   cancelCleanupTask,
   listSessionRepins,
   clearSessionRepins,
-  toggleSessionRepins
+  toggleSessionRepins,
+  getChannelCacheStats
 }
 
 export default adminUsageAPI
