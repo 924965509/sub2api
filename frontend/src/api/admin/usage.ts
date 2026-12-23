@@ -357,11 +357,13 @@ export interface ChannelCacheStatsResponse {
   items: ChannelCacheStatsItem[]
 }
 
+export type ChannelCacheStatsPeriod = '1h' | 'today' | '24h' | 'week' | 'month' | 'custom'
+
 export interface ChannelCacheStatsQueryParams {
   start_date?: string
   end_date?: string
   timezone?: string
-  period?: 'today' | 'week' | 'month'
+  period?: ChannelCacheStatsPeriod
   group_by?: ChannelCacheStatsGroupBy
   group_id?: number
   account_id?: number

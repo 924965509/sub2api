@@ -714,9 +714,28 @@ func (h *UsageHandler) ChannelCacheStats(c *gin.Context) {
 	now := timezone.NowInUserLocation(userTZ)
 	var startTime, endTime time.Time
 
+	period := strings.ToLower(strings.TrimSpace(c.Query("period")))
 	startDateStr := strings.TrimSpace(c.Query("start_date"))
 	endDateStr := strings.TrimSpace(c.Query("end_date"))
-	if startDateStr != "" && endDateStr != "" {
+
+	if period != "" && period != "custom" {
+		switch period {
+		case "1h":
+			startTime = now.Add(-1 * time.Hour)
+		case "today":
+			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		case "24h":
+			startTime = now.Add(-24 * time.Hour)
+		case "week", "7d":
+			startTime = now.AddDate(0, 0, -7)
+		case "month", "30d":
+			startTime = now.AddDate(0, -1, 0)
+		default:
+			response.BadRequest(c, "Invalid period value, use 1h, today, 24h, week, or month")
+			return
+		}
+		endTime = now
+	} else if startDateStr != "" && endDateStr != "" {
 		var err error
 		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
 		if err != nil {
@@ -730,15 +749,7 @@ func (h *UsageHandler) ChannelCacheStats(c *gin.Context) {
 		}
 		endTime = endTime.AddDate(0, 0, 1)
 	} else {
-		period := c.DefaultQuery("period", "week")
-		switch period {
-		case "today":
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-		case "month":
-			startTime = now.AddDate(0, -1, 0)
-		default:
-			startTime = now.AddDate(0, 0, -7)
-		}
+		startTime = now.Add(-24 * time.Hour)
 		endTime = now
 	}
 

@@ -3,6 +3,24 @@
     <!-- Top toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2">
+        <div
+          class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-dark-600 dark:bg-dark-900"
+          data-testid="channel-cache-period-filter"
+        >
+          <button
+            v-for="opt in periodOptions"
+            :key="opt.value"
+            type="button"
+            class="rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors"
+            :class="selectedPeriod === opt.value
+              ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-700 dark:text-primary-400'
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
+            @click="setPeriod(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
         <div class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-dark-600 dark:bg-dark-900">
           <button
             v-for="opt in groupByOptions"
@@ -41,6 +59,12 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <span
+          v-if="effectiveRangeLabel"
+          class="text-[11px] text-gray-500 dark:text-gray-400"
+        >
+          {{ effectiveRangeLabel }}
+        </span>
         <div
           class="inline-flex items-center rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-xs dark:border-dark-600 dark:bg-dark-900"
           title="上游真实采购成本按转出前基准或账面基准乘以采购倍率计算"
@@ -517,7 +541,8 @@ import Icon from '@/components/icons/Icon.vue'
 import {
   adminUsageAPI,
   type ChannelCacheStatsGroupBy,
-  type ChannelCacheStatsItem
+  type ChannelCacheStatsItem,
+  type ChannelCacheStatsPeriod
 } from '@/api/admin/usage'
 import {
   buildSimulationFromRow,
@@ -539,6 +564,9 @@ const props = defineProps<{
 
 const STORAGE_KEY = 'sub2api_channel_cache_custom_multipliers_v1'
 
+const selectedPeriod = ref<ChannelCacheStatsPeriod>('24h')
+const effectiveStartTime = ref('')
+const effectiveEndTime = ref('')
 const groupBy = ref<ChannelCacheStatsGroupBy>('account')
 const platformFilter = ref('')
 const searchKeyword = ref('')
@@ -574,11 +602,40 @@ const simInput = reactive<CacheSimulationInput>({
   transferTarget: 'input'
 })
 
+const periodOptions: { value: ChannelCacheStatsPeriod; label: string }[] = [
+  { value: '1h', label: '近 1 小时' },
+  { value: 'today', label: '今天' },
+  { value: '24h', label: '近 24 小时' },
+  { value: 'week', label: '近 7 天' },
+  { value: 'custom', label: '跟随顶部日期' }
+]
+
 const groupByOptions: { value: ChannelCacheStatsGroupBy; label: string }[] = [
   { value: 'account', label: '按账号' },
   { value: 'channel', label: '按渠道域名' },
   { value: 'model', label: '按账号 + 模型' }
 ]
+
+const formatShortTimestamp = (iso: string) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const effectiveRangeLabel = computed(() => {
+  const s = formatShortTimestamp(effectiveStartTime.value)
+  const e = formatShortTimestamp(effectiveEndTime.value)
+  if (!s || !e) return ''
+  return `${s} ~ ${e}`
+})
+
+const setPeriod = (val: ChannelCacheStatsPeriod) => {
+  if (selectedPeriod.value === val) return
+  selectedPeriod.value = val
+  void reload()
+}
 
 const loadSavedMultipliers = () => {
   try {
@@ -633,8 +690,9 @@ const reload = async () => {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
     const res = await adminUsageAPI.getChannelCacheStats({
-      start_date: props.startDate || undefined,
-      end_date: props.endDate || undefined,
+      period: selectedPeriod.value,
+      start_date: selectedPeriod.value === 'custom' ? props.startDate || undefined : undefined,
+      end_date: selectedPeriod.value === 'custom' ? props.endDate || undefined : undefined,
       timezone: tz,
       group_by: groupBy.value,
       group_id: props.groupId || undefined,
@@ -642,6 +700,8 @@ const reload = async () => {
       platform: platformFilter.value || undefined,
       model: props.model || undefined
     })
+    effectiveStartTime.value = res.start_time || ''
+    effectiveEndTime.value = res.end_time || ''
     items.value = res.items || []
     if (items.value.length > 0 && !selectedSimKey.value) {
       const first = items.value[0]
@@ -806,9 +866,18 @@ const formatTokens = (n: number) => {
 }
 
 watch(
-  () => [props.startDate, props.endDate, props.groupId, props.accountId, props.model],
+  () => [props.groupId, props.accountId, props.model],
   () => {
     void reload()
+  }
+)
+
+watch(
+  () => [props.startDate, props.endDate],
+  () => {
+    if (selectedPeriod.value === 'custom') {
+      void reload()
+    }
   }
 )
 
