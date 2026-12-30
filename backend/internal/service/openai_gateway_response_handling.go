@@ -647,6 +647,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						streamEarlyErr = compactErr
 						return
 					}
+					if isOpenAIStreamInvalidEncryptedRetryAllowed(c) && isOpenAIStreamInvalidEncryptedContentEvent(dataBytes, failedMessage) {
+						sawFailedEvent = true
+						streamEarlyErr = &openAIStreamInvalidEncryptedContentSignal{
+							payload: append([]byte(nil), dataBytes...),
+							message: failedMessage,
+						}
+						return
+					}
 				}
 				if outputStarted && !cyberHit {
 					if codexFailureTerminal && eventType == "error" {
@@ -2075,6 +2083,12 @@ func (s *OpenAIGatewayService) handleSSEToJSONWithOptions(resp *http.Response, c
 		if !opts.convertGrokCompact {
 			if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
 				return nil, compactErr
+			}
+			if isOpenAIStreamInvalidEncryptedRetryAllowed(c) && isOpenAIStreamInvalidEncryptedContentEvent(terminalPayload, msg) {
+				return nil, &openAIStreamInvalidEncryptedContentSignal{
+					payload: append([]byte(nil), terminalPayload...),
+					message: msg,
+				}
 			}
 		}
 		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {

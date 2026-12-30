@@ -550,42 +550,240 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 	}
 }
 
+const openAIStrippedEncryptedOutputPlaceholder = "[encrypted function output omitted]"
+
+func isOpenAIEncryptedToolOutputType(itemType string) bool {
+	typ := strings.TrimSpace(itemType)
+	return strings.HasSuffix(typ, "_call_output") || typ == "tool_search_output"
+}
+
+func isOpenAIEncryptedToolCallType(itemType string) bool {
+	switch strings.TrimSpace(itemType) {
+	case "function_call", "custom_tool_call":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOpenAIEncryptedContentPartType(partType string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(partType)), "encrypted")
+}
+
+func openAIEncryptedPartCiphertext(part map[string]any) string {
+	for _, key := range []string{"encrypted_content", "encrypted_output", "data", "content", "text"} {
+		if val, ok := part[key].(string); ok && val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func openAIEncryptedDigestMatches(ciphertext string, invalid map[string]struct{}) bool {
+	if ciphertext == "" {
+		return false
+	}
+	if invalid == nil {
+		return true
+	}
+	_, hit := invalid[openAIEncryptedContentDigest(ciphertext)]
+	return hit
+}
+
+func sanitizeOpenAIEncryptedOutputMap(part map[string]any, invalid map[string]struct{}) (changed bool, drop bool) {
+	partType, _ := part["type"].(string)
+	if isOpenAIEncryptedContentPartType(partType) {
+		cipher := openAIEncryptedPartCiphertext(part)
+		if invalid == nil || openAIEncryptedDigestMatches(cipher, invalid) {
+			return true, true
+		}
+		return false, false
+	}
+	for _, key := range []string{"encrypted_content", "encrypted_output"} {
+		if cipher, ok := part[key].(string); ok && openAIEncryptedDigestMatches(cipher, invalid) {
+			delete(part, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return false, false
+	}
+	if len(part) == 0 || (len(part) == 1 && partType != "") {
+		return true, true
+	}
+	return true, false
+}
+
+func sanitizeOpenAIEncryptedOutputContainer(value any, invalid map[string]struct{}) (next any, changed bool, empty bool) {
+	switch typed := value.(type) {
+	case []any:
+		filtered := make([]any, 0, len(typed))
+		for _, elem := range typed {
+			part, ok := elem.(map[string]any)
+			if !ok {
+				filtered = append(filtered, elem)
+				continue
+			}
+			partChanged, drop := sanitizeOpenAIEncryptedOutputMap(part, invalid)
+			if partChanged {
+				changed = true
+			}
+			if drop {
+				continue
+			}
+			filtered = append(filtered, part)
+		}
+		if !changed {
+			return value, false, false
+		}
+		return filtered, true, len(filtered) == 0
+	case []map[string]any:
+		filtered := make([]map[string]any, 0, len(typed))
+		for _, part := range typed {
+			partChanged, drop := sanitizeOpenAIEncryptedOutputMap(part, invalid)
+			if partChanged {
+				changed = true
+			}
+			if drop {
+				continue
+			}
+			filtered = append(filtered, part)
+		}
+		if !changed {
+			return value, false, false
+		}
+		return filtered, true, len(filtered) == 0
+	case map[string]any:
+		partChanged, drop := sanitizeOpenAIEncryptedOutputMap(typed, invalid)
+		if !partChanged {
+			return value, false, false
+		}
+		if drop {
+			return nil, true, true
+		}
+		return typed, true, false
+	default:
+		return value, false, false
+	}
+}
+
+func isOpenAIToolOutputValueEmpty(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		return len(typed) == 0
+	case []map[string]any:
+		return len(typed) == 0
+	default:
+		return false
+	}
+}
+
 func sanitizeEncryptedReasoningInputItem(item any) (next any, changed bool, keep bool) {
+	return sanitizeEncryptedInputItemForDigests(item, nil)
+}
+
+func sanitizeEncryptedInputItemForDigests(item any, invalid map[string]struct{}) (next any, changed bool, keep bool) {
 	inputItem, ok := item.(map[string]any)
 	if !ok {
 		return item, false, true
 	}
 
 	itemType, _ := inputItem["type"].(string)
-	switch strings.TrimSpace(itemType) {
-	case "compaction", "compaction_summary":
-		if _, encrypted := inputItem["encrypted_content"]; encrypted {
+	trimmedType := strings.TrimSpace(itemType)
+	switch {
+	case trimmedType == "compaction" || trimmedType == "compaction_summary":
+		rawEnc, encrypted := inputItem["encrypted_content"]
+		if !encrypted {
+			return item, false, true
+		}
+		if invalid != nil {
+			cipher, ok := rawEnc.(string)
+			if !ok || !openAIEncryptedDigestMatches(cipher, invalid) {
+				return item, false, true
+			}
+		}
+		return nil, true, false
+
+	case trimmedType == "reasoning":
+		if invalid == nil {
+			if _, has := inputItem["encrypted_content"]; has {
+				delete(inputItem, "encrypted_content")
+				changed = true
+			}
+			// xAI 422: "content": null 导致 untagged enum 反序列化失败
+			if v, has := inputItem["content"]; has && v == nil {
+				delete(inputItem, "content")
+				changed = true
+			}
+		} else {
+			cipher, ok := inputItem["encrypted_content"].(string)
+			if !ok || !openAIEncryptedDigestMatches(cipher, invalid) {
+				return item, false, true
+			}
+			delete(inputItem, "encrypted_content")
+			changed = true
+			if v, has := inputItem["content"]; has && v == nil {
+				delete(inputItem, "content")
+			}
+		}
+		if !changed {
+			return item, false, true
+		}
+		if len(inputItem) == 1 {
 			return nil, true, false
 		}
+		return inputItem, true, true
+
+	case isOpenAIEncryptedToolCallType(trimmedType):
+		if cipher, ok := inputItem["encrypted_content"].(string); ok && openAIEncryptedDigestMatches(cipher, invalid) {
+			delete(inputItem, "encrypted_content")
+			delete(inputItem, "encrypted_function_args")
+			return inputItem, true, true
+		}
 		return item, false, true
-	case "reasoning":
+
+	case isOpenAIEncryptedToolOutputType(trimmedType):
+		for _, key := range []string{"encrypted_content", "encrypted_output"} {
+			if cipher, ok := inputItem[key].(string); ok && openAIEncryptedDigestMatches(cipher, invalid) {
+				delete(inputItem, key)
+				changed = true
+			}
+		}
+		for _, field := range []string{"output", "content"} {
+			val, has := inputItem[field]
+			if !has {
+				continue
+			}
+			nextVal, fieldChanged, empty := sanitizeOpenAIEncryptedOutputContainer(val, invalid)
+			if !fieldChanged {
+				continue
+			}
+			changed = true
+			if empty {
+				if field == "output" {
+					inputItem[field] = openAIStrippedEncryptedOutputPlaceholder
+				} else {
+					delete(inputItem, field)
+				}
+			} else {
+				inputItem[field] = nextVal
+			}
+		}
+		if !changed {
+			return item, false, true
+		}
+		if isOpenAIToolOutputValueEmpty(inputItem["output"]) {
+			inputItem["output"] = openAIStrippedEncryptedOutputPlaceholder
+		}
+		return inputItem, true, true
+
 	default:
 		return item, false, true
 	}
-
-	if _, has := inputItem["encrypted_content"]; has {
-		delete(inputItem, "encrypted_content")
-		changed = true
-	}
-
-	// xAI 422: "content": null 导致 untagged enum 反序列化失败
-	if v, has := inputItem["content"]; has && v == nil {
-		delete(inputItem, "content")
-		changed = true
-	}
-
-	if !changed {
-		return item, false, true
-	}
-	if len(inputItem) == 1 {
-		return nil, true, false
-	}
-	return inputItem, true, true
 }
 
 // SanitizeOpenAICrossModeFailoverReasoning derives a failover attempt body from
